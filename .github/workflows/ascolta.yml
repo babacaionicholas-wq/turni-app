@@ -1,0 +1,56 @@
+# turni-app — aggiornamenti dell'app di famiglia (Soupe 1.12.55). Resta in ascolto (fino a 5 ore e mezza, un controllo
+# ogni 20 s) dell'APK caricato dalla rotella della Consultazione terzi o a mano qui; lo controlla (pacchetto, firma di
+# famiglia, versione più alta), tiene SOLO l'ultima (app/Turni-<versionCode>.apk), cancella le vecchie, scrive
+# app/aggiornamento.json che i telefoni leggono; poi riparte da sola. Nessuna chiave: permessi interni dell'azione.
+# La partenza programmata (ogni ora) serve solo a ripartire se la catena si fosse interrotta.
+name: ascolta
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: ascolta
+  cancel-in-progress: false
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: In ascolto
+        id: ascolta
+        env:
+          ATTESA_MIN: '330'
+          NOTE_FILE: /tmp/nota.txt
+        run: node .github/ascolta.mjs
+      - name: Controlla e pubblica l'ultimo APK
+        if: steps.ascolta.outputs.cambi == '1'
+        env:
+          NOTE_FILE: /tmp/nota.txt
+        run: node .github/app.mjs
+      - name: Salva nell'archivio
+        if: steps.ascolta.outputs.cambi != '0'
+        run: |
+          git config user.name "turni-app"
+          git config user.email "turni-app@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -q -m "app: pubblicato l'ultimo APK, tolti i vecchi"
+          for i in 1 2 3 4 5 6; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            sleep $((i * 10))
+          done
+          exit 1
+      - name: Riparte in ascolto
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub spegne le azioni programmate dopo 60 giorni senza modifiche: riattivarla azzera il conto
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/ascolta.yml/enable" || true
+          # dopo un errore aspetta 5 minuti: mai ripartenze a raffica
+          if [ "${{ job.status }}" != "success" ]; then sleep 300; fi
+          gh workflow run ascolta.yml --ref main -R "$GITHUB_REPOSITORY"
